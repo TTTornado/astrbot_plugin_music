@@ -20,7 +20,18 @@ from .core.public_api import MusicApi
 from .core.sender import MusicSender
 from .core.song_renderer import CardRenderer
 from .core.utils import parse_user_input
+
 from .core.web_controller import WebController
+
+try:
+    from astrbot.api.event.filter import button_action
+except ImportError:
+    # 旧版宿主没有框架按钮回调，用空装饰器保持插件可加载。
+    def button_action(*_args, **_kwargs):
+        def decorator(func):
+            return func
+
+        return decorator
 
 
 class MusicPlugin(Star):
@@ -228,6 +239,11 @@ class MusicPlugin(Star):
             logger.error("点歌发生错误" + str(e))
 
         event.stop_event()
+
+    @button_action()
+    async def on_selection_button(self, event: AstrMessageEvent):
+        """响应框架级选歌按钮的点击。"""
+        await self.sender.handle_selection_button(event)
 
     @filter.command("查歌词", alias={"查看歌词"})
     async def query_lyrics(self, event: AstrMessageEvent, song_name: str):

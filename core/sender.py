@@ -25,6 +25,14 @@ from PIL import Image as PILImage
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 from astrbot.core.message.components import File, Image, Plain, Record
+
+try:
+    from astrbot.core.message.components import ActionRow, Button as PortableButton
+
+    FRAMEWORK_BUTTONS = True
+except ImportError:
+    # 旧版宿主没有框架级按钮组件，按钮模式回落到 botpy 自建键盘。
+    FRAMEWORK_BUTTONS = False
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
@@ -49,6 +57,26 @@ UNICODE_ESCAPE_PATTERN = re.compile(r"\\u([0-9a-fA-F]{4})")
 COMMENT_NOISE_PATTERN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ue000-\uf8ff]")
 COMMENT_EMOJI_PATTERN = re.compile(r"\[[a-zA-Z]+\]e\d+\[/[a-zA-Z]+\]|(?:e\d{6})+")
 
+# 框架选歌按钮上限：QQ 行内键盘最多 5 行 × 5 个，留一个位置给取消按钮。
+SELECT_BUTTON_LIMIT = 24
+# 支持框架按钮的平台（出站渲染 + 点击回环）；aiocqhttp 等会把按钮降级为文字，不在其列。
+BUTTON_PLATFORMS = (
+    "telegram",
+    "discord",
+    "lark",
+    "kook",
+    "slack",
+    "line",
+    "dingtalk",
+    "mattermost",
+    "misskey",
+    "satori",
+    "webchat",
+    "wecom",
+    "wecom_ai_bot",
+    "qq_official",
+    "qq_official_v2",
+)
 
 def clean_comment_text(content: str) -> str:
     """还原转义序列并清理评论里的控制符与私用区字符。"""
@@ -245,6 +273,37 @@ class MusicSender:
         )
         return True
 
+    async def handle_selection_button(self, event: AstrMessageEvent) -> None:
+        """Handle a framework button click on a portable song selection."""
+        interaction = event.get_button_interaction()
+        if interaction is None:
+            return
+        action_id = str(interaction.action_id or "")
+        if action_id != "music_cancel" and not action_id.startswith("music_select_"):
+            return
+        data = interaction.data if isinstance(interaction.data, dict) else {}
+        selection_id = str(data.get("selection_id") or "")
+        context = self._selection_contexts.get(selection_id)
+        if context and context.get("owner_id") != event.get_sender_id():
+            return
+        if (
+            not context
+            or context.get("handled")
+            or self._selection_context_ids.get(self._make_selection_key(event))
+            != selection_id
+        ):
+            await event.send(event.plain_result("选歌已过期，请重新点歌"))
+            event.stop_event()
+            return
+        index = data.get("index")
+        context["handled"] = True
+        self.clear_selection_context(event)
+        if index == 0:
+            await event.send(event.plain_result("已取消点歌"))
+        elif isinstance(index, int) and 1 <= index <= len(context["songs"]):
+            await self.send_song(event, context["player"], context["songs"][index - 1])
+        event.stop_event()
+
     async def _build_cover_map(
         self, player: BaseMusicPlayer, cover_urls: list[str]
     ) -> dict[str, PILImage.Image]:
@@ -420,6 +479,54 @@ class MusicSender:
         self._selection_message_ids[key] = message_id
         return str(message_id)
 
+    async def _send_selection_button_row(
+        self, event: AstrMessageEvent, songs: list[Song], player: BaseMusicPlayer
+    ) -> None:
+        """Send the candidate list with framework buttons for portable selection."""
+        selection_id = uuid.uuid4().hex
+        self._selection_contexts[selection_id] = {
+            "event": event,
+            "songs": songs,
+            "player": player,
+            "handled": False,
+            "owner_id": event.get_sender_id(),
+        }
+        self._selection_context_ids[self._make_selection_key(event)] = selection_id
+
+        lines = [f"【{player.platform.display_name}】"]
+        buttons = []
+        for index, song in enumerate(songs[:SELECT_BUTTON_LIMIT], 1):
+            lines.append(f"{index}. {song.name} - {song.artists or ''}")
+            buttons.append(
+                PortableButton(
+                    id=f"music_select_{index}",
+                    label=str(index),
+                    action=PortableButton.CallbackAction(
+                        data={"selection_id": selection_id, "index": index}
+                    ),
+                )
+            )
+        buttons.append(
+            PortableButton(
+                id="music_cancel",
+                label="取消",
+                style=PortableButton.Style.DANGER,
+                action=PortableButton.CallbackAction(
+                    data={"selection_id": selection_id, "index": 0}
+                ),
+            )
+        )
+        rows = [
+            ActionRow(
+                buttons=buttons[start : start + 5],
+                action_timeout=self.cfg.search_config.timeout,
+            )
+            for start in range(0, len(buttons), 5)
+        ]
+        await event.send(
+            MessageChain(chain=[Plain(text="\n".join(lines)), *rows])
+        )
+
     async def _send_song_selection_image(
         self,
         event: AstrMessageEvent,
@@ -483,9 +590,12 @@ class MusicSender:
         for mode in self.cfg.real_select_modes:
             try:
                 if mode == "button":
-                    if not isinstance(event, QQOfficialMessageEvent):
+                    if FRAMEWORK_BUTTONS and event.get_platform_name() in BUTTON_PLATFORMS:
+                        await self._send_selection_button_row(event, songs, player)
+                    elif not FRAMEWORK_BUTTONS and isinstance(event, QQOfficialMessageEvent):
+                        await self._send_song_selection_button(event, songs, player)
+                    else:
                         continue
-                    await self._send_song_selection_button(event, songs, player)
                     return mode
                 if mode == "image":
                     await self._send_song_selection_image(
