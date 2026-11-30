@@ -1,5 +1,6 @@
 import io
 import re
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -17,7 +18,8 @@ class LyricsTheme:
     text_color: tuple[int, int, int] = (70, 70, 70)
 
     def load_font(self, font_path: str) -> ImageFont.FreeTypeFont:
-        return ImageFont.truetype(font_path, self.font_size)
+        with Path(font_path).open("rb") as font_file:
+            return ImageFont.truetype(font_file, self.font_size)
 
 
 class LyricsRenderer:
