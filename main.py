@@ -326,7 +326,7 @@ class MusicPlugin(Star):
             "text",
         }:
             return f"不支持的发送方式：{send_mode}"
-        send_modes = [send_mode] if send_mode else self.cfg.real_send_modes
+        send_modes = [send_mode] if send_mode else self.cfg.send_config.send_modes
         if platform and not self.music_service.get_player(platform):
             return f"音源「{platform}」不可用；指定音源时不会自动回退"
         result = await self.music_service.search_songs(

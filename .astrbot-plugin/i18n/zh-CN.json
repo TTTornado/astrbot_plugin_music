@@ -1,7 +1,10 @@
 {
+    "metadata": {
+      "display_name": "聚合点歌"
+    },
     "views":  {
                   "music":  {
-                                "title":  "点歌台",
+                                "title":  "聚合点歌",
                                 "description":  "搜索、收藏并管理播放历史和歌单",
                                 "pluginName":  "音乐插件",
                                 "about":  "关于",

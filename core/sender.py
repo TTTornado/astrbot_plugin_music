@@ -480,7 +480,7 @@ class MusicSender:
         songs: list[Song],
         player: BaseMusicPlayer,
     ) -> str | None:
-        for mode in self.cfg.real_select_modes:
+        for mode in self.cfg.search_config.select_modes:
             try:
                 if mode == "button":
                     if not isinstance(event, QQOfficialMessageEvent):
@@ -693,7 +693,7 @@ class MusicSender:
         song: Song,
         modes: list[str] | None = None,
     ) -> tuple[bool, bool]:
-        target_modes = modes or self.cfg.real_send_modes
+        target_modes = modes or self.cfg.send_config.send_modes
         needs_audio = any(
             m not in ("native_card", "ark_card", "text") for m in target_modes
         )
@@ -716,7 +716,7 @@ class MusicSender:
             f"音频链接：{song.audio_url}, 封面链接：{song.cover_url}"
         )
         sent = False
-        target_modes = modes if modes is not None else self.cfg.real_send_modes
+        target_modes = modes if modes is not None else self.cfg.send_config.send_modes
 
         for mode in target_modes:
             if mode == "native_card" and not song.card_type:
@@ -770,7 +770,7 @@ class MusicSender:
                     sender = self._get_sender(mode)
                     if not sender:
                         continue
-                    ok = await sender(event, player, song) # type: ignore
+                    ok = await sender(event, player, song)  # type: ignore
             except Exception as e:
                 logger.error(f"{mode} 发送异常: {e}")
                 ok = False
@@ -841,7 +841,7 @@ class MusicSender:
         suffix = file_path.suffix if file_path is not None else ".mp3"
         file_name = f"{base_name}{suffix}"
 
-        for mode in self.cfg.real_send_modes:
+        for mode in self.cfg.send_config.send_modes:
             if not self._is_mode_supported(mode, event):
                 logger.debug(f"{mode} is unsupported on this platform; skipping")
                 continue

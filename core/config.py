@@ -213,15 +213,22 @@ class PluginConfig(ConfigNode):
         self.data_dir = Path(get_astrbot_plugin_data_path()) / self._plugin_name
         self.db_path = self.data_dir / "music.db"
 
-        if self._migrate_legacy_send_modes():
+        # Migrate saved mode values to the keys used by the WebUI options.
+        select_modes = [
+            mode.partition("(")[0].strip() for mode in self.search_config.select_modes
+        ]
+        send_modes = [
+            mode.partition("(")[0].strip() for mode in self.send_config.send_modes
+        ]
+        send_modes = ["native_card" if mode == "card" else mode for mode in send_modes]
+        if (
+            select_modes != self.search_config.select_modes
+            or send_modes != self.send_config.send_modes
+        ):
+            self.search_config.select_modes = select_modes
+            self.send_config.send_modes = send_modes
             self.save_config()
 
-        self._select_modes = [
-            m.split("(", 1)[0].strip() for m in self.search_config.select_modes
-        ]
-        self._send_modes = [
-            m.split("(", 1)[0].strip() for m in self.send_config.send_modes
-        ]
         if not self.players_template:
             try:
                 with self.default_template_file.open(encoding="utf-8-sig") as file:
@@ -245,25 +252,6 @@ class PluginConfig(ConfigNode):
             self.save_config()
 
         self._players = MusicPlayerConfig(self.players_template)
-
-    def _migrate_legacy_send_modes(self) -> bool:
-        """Migrate legacy 'card' send mode to 'native_card'."""
-        raw_modes = self.send_config.send_modes
-        if not raw_modes:
-            return False
-        changed = False
-        new_modes = []
-        for mode in raw_modes:
-            prefix = mode.split("(", 1)[0].strip()
-            if prefix == "card":
-                new_modes.append("native_card(原生卡片)")
-                changed = True
-            else:
-                new_modes.append(mode)
-        if changed:
-            self.send_config.send_modes = new_modes
-            logger.info("[music] Migrated legacy 'card' send mode to 'native_card'")
-        return changed
 
     def _normalize_player_priorities(self) -> bool:
         """Make player priorities unique and sort the configured players.
@@ -295,17 +283,8 @@ class PluginConfig(ConfigNode):
         return self._players
 
     @property
-    def real_select_modes(self) -> list[str]:
-        return self._select_modes
-
-    @property
-    def real_send_modes(self) -> list[str]:
-        return self._send_modes
-
-    @property
     def real_song_limit(self) -> int:
-        return (
-            1
-            if self._select_modes and self._select_modes[0] == "single"
-            else self.search_config.song_limit
-        )
+        select_modes = self.search_config.select_modes
+        if select_modes and select_modes[0] == "single":
+            return 1
+        return self.search_config.song_limit
