@@ -285,7 +285,6 @@ class PluginConfig(ConfigNode):
 
     @property
     def real_song_limit(self) -> int:
-        select_modes = self.search_config.select_modes
-        if select_modes and select_modes[0] == "single":
+        if "single" in self.search_config.select_modes:
             return 1
         return self.search_config.song_limit

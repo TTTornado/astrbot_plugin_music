@@ -553,7 +553,9 @@ class MusicSender:
             if not self.is_current_selection(event, selection_id):
                 return None
             self._register_selection(event, songs, player, selection_id)
-            for mode in self.cfg.search_config.select_modes:
+            for mode in ("button", "image", "text"):
+                if mode not in self.cfg.search_config.select_modes:
+                    continue
                 if not self.is_current_selection(event, selection_id):
                     return None
                 try:
@@ -570,14 +572,10 @@ class MusicSender:
                         message_id = await self._send_song_selection_image(
                             event, songs, player
                         )
-                    elif mode == "text":
+                    else:
                         message_id = await self._send_song_selection_text(
                             event, songs, player
                         )
-                    else:
-                        if mode != "single":
-                            logger.warning(f"Unknown song selection mode: {mode}")
-                        continue
                 except Exception as e:
                     logger.warning(f"Song selection mode '{mode}' failed: {e}")
                     continue

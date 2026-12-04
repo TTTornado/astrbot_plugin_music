@@ -23,24 +23,24 @@
             },
             "select_modes": {
                 "description": "选择模式",
-                "hint": "按列表顺序尝试选歌展示模式；单曲模式需要放在第一位。",
+                "hint": "按顺序尝试已勾选的方式。单曲直接发一首，按钮点击选歌，图片和文本分别展示图片和文字候选列表，回复序号选歌。",
                 "type": "list",
+                "render_type": "checkbox",
                 "options": [
+                    "single",
                     "button",
                     "image",
-                    "text",
-                    "single"
+                    "text"
                 ],
                 "labels": [
-                    "按钮模式",
-                    "图片模式",
-                    "文本模式",
-                    "单曲模式"
+                    "单曲",
+                    "按钮",
+                    "图片",
+                    "文本"
                 ],
                 "default": [
                     "button",
-                    "text",
-                    "image"
+                    "text"
                 ]
             },
             "cards_per_row": {
