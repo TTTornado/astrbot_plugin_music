@@ -34,7 +34,7 @@ class NetEaseMusicAPI(BaseMusicPlayer):
 
     async def fetch_songs(self, keyword: str, limit: int = 5, extra=None) -> list[Song]:
         result = await self._request(
-            url=f"{self.base_url}/search",
+            url=f"{self.base_url}/cloudsearch",
             method="POST",
             data={"keywords": keyword, "limit": limit, "type": 1, "offset": 0},
             headers=self.api_headers,
