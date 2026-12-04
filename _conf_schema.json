@@ -26,15 +26,21 @@
                 "hint": "按列表顺序尝试选歌展示模式；单曲模式需要放在第一位。",
                 "type": "list",
                 "options": [
-                    "button(按钮模式)",
-                    "image(图片模式)",
-                    "text(文本模式)",
-                    "single(单曲模式)"
+                    "button",
+                    "image",
+                    "text",
+                    "single"
+                ],
+                "labels": [
+                    "按钮模式",
+                    "图片模式",
+                    "文本模式",
+                    "单曲模式"
                 ],
                 "default": [
-                    "button(按钮模式)",
-                    "text(文本模式)",
-                    "image(图片模式)"
+                    "button",
+                    "text",
+                    "image"
                 ]
             },
             "cards_per_row": {
@@ -77,21 +83,30 @@
                 "hint": "按列表顺序尝试发送方式，失败时自动尝试下一种",
                 "type": "list",
                 "options": [
-                    "native_card(原生卡片)",
-                    "ark_card(签名卡片)",
-                    "record_link(语音链接)",
-                    "record_local(本地语音)",
-                    "file_link(文件链接)",
-                    "file_local(本地文件)",
-                    "text(文本模式)"
+                    "native_card",
+                    "ark_card",
+                    "record_link",
+                    "record_local",
+                    "file_link",
+                    "file_local",
+                    "text"
+                ],
+                "labels": [
+                    "原生卡片",
+                    "签名卡片",
+                    "语音链接",
+                    "本地语音",
+                    "文件链接",
+                    "本地文件",
+                    "文本模式"
                 ],
                 "default": [
-                    "ark_card(签名卡片)",
-                    "record_local(本地语音)",
-                    "record_link(语音链接)",
-                    "file_local(本地文件)",
-                    "file_link(文件链接)",
-                    "text(文本模式)"
+                    "ark_card",
+                    "record_local",
+                    "record_link",
+                    "file_local",
+                    "file_link",
+                    "text"
                 ]
             },
             "onebot_direct_audio": {
@@ -130,13 +145,13 @@
                 ]
             },
             "record_unsupported": {
-                "description": "不支持发语音的消息平台",
+                "description": "不支持发语音的平台",
                 "type": "list",
                 "invisible": true,
                 "default": ["misskey"]
             },
             "file_unsupported": {
-                "description": "不支持发文件的消息平台",
+                "description": "不支持发文件的平台",
                 "type": "list",
                 "invisible": true,
                 "default": ["weixin_official_account"]

@@ -1,7 +1,10 @@
 {
+    "metadata": {
+      "display_name": "Music Aggregator"
+    },
     "views":  {
                   "music":  {
-                                "title":  "SongLibrary",
+                                "title":  "Music Aggregator",
                                 "description":  "Search, favorite, and manage history and playlists",
                                 "pluginName":  "Music plugin",
                                 "about":  "About",

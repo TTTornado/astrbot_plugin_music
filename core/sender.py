@@ -537,7 +537,7 @@ class MusicSender:
             if not self.is_current_selection(event, selection_id):
                 return None
             self._register_selection(event, songs, player, selection_id)
-            for mode in self.cfg.real_select_modes:
+            for mode in self.cfg.search_config.select_modes:
                 if not self.is_current_selection(event, selection_id):
                     return None
                 try:
@@ -775,7 +775,7 @@ class MusicSender:
         tracked_message_id = (
             self._selection_message_ids.get(key) if selection_id is None else None
         )
-        target_modes = modes or self.cfg.real_send_modes
+        target_modes = modes or self.cfg.send_config.send_modes
         needs_audio = any(
             m not in ("native_card", "ark_card", "text") for m in target_modes
         )
@@ -798,7 +798,7 @@ class MusicSender:
             f"音频链接：{song.audio_url}, 封面链接：{song.cover_url}"
         )
         sent = False
-        target_modes = modes if modes is not None else self.cfg.real_send_modes
+        target_modes = modes if modes is not None else self.cfg.send_config.send_modes
 
         for mode in target_modes:
             if mode == "native_card" and not song.card_type:
@@ -933,7 +933,7 @@ class MusicSender:
         suffix = file_path.suffix if file_path is not None else ".mp3"
         file_name = f"{base_name}{suffix}"
 
-        for mode in self.cfg.real_send_modes:
+        for mode in self.cfg.send_config.send_modes:
             if not self._is_mode_supported(mode, event):
                 logger.debug(f"{mode} is unsupported on this platform; skipping")
                 continue

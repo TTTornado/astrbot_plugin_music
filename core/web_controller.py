@@ -10,8 +10,6 @@ from .config import PluginConfig
 from .model import Song
 from .music_service import MusicService
 
-PLUGIN_NAME = "astrbot_plugin_music"
-
 
 class WebController:
     """Register and handle music plugin view APIs."""
@@ -99,7 +97,7 @@ class WebController:
         ]
         for route, handler, methods, description in routes:
             context.register_web_api(
-                f"/{PLUGIN_NAME}{route}", handler, methods, description
+                f"/{self.cfg._plugin_name}{route}", handler, methods, description
             )
 
     @staticmethod
