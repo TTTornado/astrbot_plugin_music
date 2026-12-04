@@ -6,6 +6,7 @@ from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context, Star
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.star.filter.command import GreedyStr
 from astrbot.core.utils.session_waiter import (
     SessionController,
     SessionFilter,
@@ -87,35 +88,22 @@ class MusicPlugin(Star):
                 self.trigger_routes.clear()
 
     @filter.permission_type(filter.PermissionType.ADMIN)
-    @filter.command("登录Q音", alias={"登录QQ音乐"})
-    async def login_qqmusic(self, event: AstrMessageEvent):
+    @filter.command("点歌登录")
+    async def login_music(self, event: AstrMessageEvent, keyword: GreedyStr) -> None:
+        """按关键词查找音源并扫码登录"""
 
         async def on_qr(image: bytes) -> None:
             await event.send(
-                MessageChain([Plain("用QQ扫码登录:"), Image.fromBytes(image)])
+                MessageChain([Plain("请扫码登录"), Image.fromBytes(image)])  # type: ignore
             )
 
         async def on_message(message: str) -> None:
             await event.send(event.plain_result(message))
 
         try:
-            await self.music_service.start_login("qqmusic", on_qr, on_message)
-        finally:
-            event.stop_event()
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @filter.command("登录酷狗")
-    async def login_kugou(self, event: AstrMessageEvent):
-        async def on_qr(image: bytes) -> None:
-            await event.send(
-                MessageChain([Plain("用酷狗扫码登录:"), Image.fromBytes(image)])
-            )
-
-        async def on_message(message: str) -> None:
-            await event.send(event.plain_result(message))
-
-        try:
-            await self.music_service.start_login("kugou", on_qr, on_message)
+            await self.music_service.start_login(keyword, on_qr, on_message)
+        except ValueError as exc:
+            await on_message(str(exc))
         finally:
             event.stop_event()
 

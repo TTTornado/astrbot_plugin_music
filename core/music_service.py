@@ -8,7 +8,7 @@ from astrbot.api import logger
 from .config import PluginConfig
 from .model import Playlist, Song
 from .music_store import MusicStore
-from .platform import BaseMusicPlayer
+from .platform import BaseMusicPlayer, KuGouMusic, QQMusic
 from .platform.kugou.kugou_login import KuGouLogin
 from .platform.qqmusic.qqmusic_login import QQMusicLogin
 
@@ -42,8 +42,16 @@ class MusicService:
         self.cfg = config
         self.store = MusicStore(config.db_path)
         self.players: list[BaseMusicPlayer] = []
-        self.qqmusic_login = QQMusicLogin(config)
-        self.kugou_login = KuGouLogin(config)
+        self._login_providers = {
+            QQMusic.platform.name: (
+                QQMusic.platform.display_name,
+                QQMusicLogin(config),
+            ),
+            KuGouMusic.platform.name: (
+                KuGouMusic.platform.display_name,
+                KuGouLogin(config),
+            ),
+        }
 
     async def initialize(self) -> None:
         """Instantiate enabled sources once and clean up partial initialization.
@@ -65,10 +73,7 @@ class MusicService:
 
     async def close(self) -> None:
         """Cancel login sessions and close sources, continuing after failures."""
-        for name, login in (
-            ("qqmusic", self.qqmusic_login),
-            ("kugou", self.kugou_login),
-        ):
+        for name, (_, login) in self._login_providers.items():
             try:
                 await login.close()
             except Exception:
@@ -89,18 +94,44 @@ class MusicService:
         """Start a QR login through callbacks shared by chat and web entry points.
 
         Args:
-            platform: Login provider identifier, qqmusic or kugou.
+            platform: Full or partial login provider identifier or display name.
             on_qr: Callback receiving PNG image bytes for display or storage.
             on_message: Callback receiving login results and errors, including
                 messages delivered by polling after this method returns.
 
         Raises:
-            ValueError: If the provider does not support QR login.
+            ValueError: If the search is empty, ambiguous, or has no configured
+                login provider.
         """
-        platform = platform.strip().lower()
-        login = {"qqmusic": self.qqmusic_login, "kugou": self.kugou_login}.get(platform)
-        if login is None:
-            raise ValueError(f"QR login is unsupported for music source: {platform}")
+        keyword = re.sub(r"[\W_]+", "", platform.casefold())
+        matches: list[str] = []
+        if keyword:
+            for name, (display_name, _) in self._login_providers.items():
+                labels = {
+                    re.sub(r"[\W_]+", "", label.casefold())
+                    for label in (name, display_name)
+                }
+                if keyword in labels:
+                    matches = [name]
+                    break
+                if any(keyword in label for label in labels):
+                    matches.append(name)
+
+        if len(matches) != 1:
+            options = "、".join(
+                self._login_providers[name][0]
+                for name in (matches or self._login_providers)
+            )
+            if not keyword:
+                raise ValueError(f"用法：点歌登录 搜索词。支持登录：{options}")
+            if matches:
+                raise ValueError(f"匹配到多个音源：{options}。请输入更完整的平台名")
+            raise ValueError(f"没有匹配的扫码登录音源。支持登录：{options}")
+
+        name = matches[0]
+        display_name, login = self._login_providers[name]
+        if name not in self.cfg.players.keys():
+            raise ValueError(f"音源尚未配置：{display_name}")
         await login.start(on_qr, on_message)
 
     def get_player(self, name: str) -> BaseMusicPlayer | None:
