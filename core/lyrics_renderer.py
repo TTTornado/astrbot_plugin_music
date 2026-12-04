@@ -75,7 +75,7 @@ class LyricsRenderer:
 
         dummy_img = Image.new("RGB", (image_width, 1))
         draw = ImageDraw.Draw(dummy_img)
-        line_layouts: list[tuple[str, int, int]] = []
+        line_layouts: list[tuple[str, float, float]] = []
         max_line_width = 0
         total_line_height = 0
         for line in cleaned_lines:
