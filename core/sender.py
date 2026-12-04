@@ -44,6 +44,7 @@ COMMENT_NOISE_PATTERN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ue000-\uf8ff]")
 COMMENT_EMOJI_PATTERN = re.compile(r"\[[a-zA-Z]+\]e\d+\[/[a-zA-Z]+\]|(?:e\d{6})+")
 
 SELECT_BUTTON_LIMIT = 25
+_COVER_CONCURRENCY = 5
 
 
 def clean_comment_text(content: str) -> str:
@@ -77,6 +78,7 @@ class MusicSender:
         self.song_renderer = song_renderer
         self.music_service = music_service
         self.ark_card = ArkCard(config)
+        self._cover_request_slots = asyncio.Semaphore(_COVER_CONCURRENCY)
         self._selection_message_ids: dict[str, str | int] = {}
         self._selection_contexts: dict[str, dict[str, Any]] = {}
         self._selection_active: dict[str, str] = {}
@@ -328,15 +330,18 @@ class MusicSender:
             Successfully decoded covers keyed by their original URL.
         """
         cover_map: dict[str, PILImage.Image] = {}
-        for cover_url in dict.fromkeys(cover_urls):
+
+        async def fetch_cover(cover_url: str) -> None:
             try:
-                data = await player.download_cover(cover_url)
-                if not data:
-                    continue
-                image = PILImage.open(BytesIO(data)).convert("RGB")
-                cover_map[cover_url] = image
-            except Exception as e:
-                logger.warning(f"封面下载失败: {cover_url}, {e}")
+                async with self._cover_request_slots:
+                    data = await player.download_cover(cover_url)
+                if data:
+                    with PILImage.open(BytesIO(data)) as image:
+                        cover_map[cover_url] = image.convert("RGB")
+            except Exception as exc:
+                logger.warning(f"Failed to load cover {cover_url}: {exc}")
+
+        await asyncio.gather(*(fetch_cover(url) for url in dict.fromkeys(cover_urls)))
         return cover_map
 
     @staticmethod
@@ -471,15 +476,25 @@ class MusicSender:
         songs: list[Song],
         player: BaseMusicPlayer | None = None,
     ) -> str | int | None:
-        song_items = []
-        cover_urls: list[str] = []
-        for song in songs:
-            if player and (not song.cover_url or not song.audio_url):
-                song = await player.fetch_extra(song)
-            song_items.append(song)
+        async def fetch_missing_cover(source: BaseMusicPlayer, song: Song) -> Song:
             if song.cover_url:
-                cover_urls.append(song.cover_url)
+                return song
+            try:
+                async with self._cover_request_slots:
+                    return await source.fetch_extra(song)
+            except Exception as exc:
+                logger.warning(
+                    f"Failed to fetch cover metadata for song {song.id}: {exc}"
+                )
+                return song
 
+        song_items = songs
+        if player is not None:
+            song_items = await asyncio.gather(
+                *(fetch_missing_cover(player, song) for song in songs)
+            )
+
+        cover_urls = [song.cover_url for song in song_items if song.cover_url]
         cover_map = await self._build_cover_map(player, cover_urls) if player else {}
         image_bytes = await self.song_renderer.render_song_list_image(
             song_items, cover_map
@@ -735,7 +750,9 @@ class MusicSender:
             logger.error(f"【{song.name}】歌词获取失败")
             return False
         try:
-            image = self.lyrics_renderer.draw_lyrics(song.lyrics)
+            image = await asyncio.to_thread(
+                self.lyrics_renderer.draw_lyrics, song.lyrics
+            )
             await event.send(MessageChain(chain=[Image.fromBytes(image)]))
             return True
         except Exception as e:
