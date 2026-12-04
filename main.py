@@ -166,6 +166,7 @@ class MusicPlugin(Star):
                     limit=self.cfg.real_song_limit,
                     fallback=cmd == "点歌",
                     require_match=cmd == "点歌",
+                    match_title_or_artist=cmd == "点歌",
                 )
                 if not self.sender.is_current_selection(event, selection_id):
                     return

@@ -20,7 +20,7 @@ class SearchResult:
     Attributes:
         player: Source that provided the accepted results, if any.
         songs: Candidates from the accepted source, in their original order.
-        best_song: Best reliable title and artist match, if any.
+        best_song: The song selected by the matching policy, if any.
         attempted_sources: Display names of sources searched in attempt order.
     """
 
@@ -266,14 +266,20 @@ class MusicService:
 
     @staticmethod
     def _pick_best_song(
-        query: str, songs: list[Song], artist: str | None = None
+        query: str,
+        songs: list[Song],
+        artist: str | None = None,
+        *,
+        match_title_or_artist: bool = False,
     ) -> Song | None:
-        """Select the best candidate only when its title and requested artist match.
+        """Select a candidate using the requested matching policy.
 
         Args:
             query: User-provided song title, optionally followed by an artist.
-            songs: Search results to rank.
+            songs: Search results in the source's original order.
             artist: Artist that must match when supplied separately.
+            match_title_or_artist: Prefer the first candidate whose title or artist
+                contains the query when no separate artist is supplied.
 
         Returns:
             The best matching song, or None when no candidate confidently matches.
@@ -289,10 +295,15 @@ class MusicService:
         if not normalized_query:
             return songs[0] if not expected_artist else None
 
+        match_either = match_title_or_artist and not artist
         matches: list[tuple[int, Song]] = []
         for song in songs:
             title = normalize(song.name or "")
             singer = normalize(song.artists or "")
+            if match_either and (
+                normalized_query in title or normalized_query in singer
+            ):
+                return song
             if not title:
                 continue
 
@@ -328,6 +339,7 @@ class MusicService:
         limit: int | None = None,
         fallback: bool = True,
         require_match: bool = True,
+        match_title_or_artist: bool = False,
     ) -> SearchResult:
         """Search sources until a candidate list satisfies the matching policy.
 
@@ -340,6 +352,8 @@ class MusicService:
             fallback: Whether to try other sources after the specified source.
             require_match: Whether results must contain a reliable match. Explicit
                 source menus may display results without a reliable title match.
+            match_title_or_artist: Whether to accept a batch when any candidate's
+                title or artist contains the query and no separate artist was given.
 
         Returns:
             Accepted candidates and their source, best match, and attempted sources.
@@ -367,7 +381,9 @@ class MusicService:
                 continue
             if not songs:
                 continue
-            best_song = self._pick_best_song(query, songs, artist=artist)
+            best_song = self._pick_best_song(
+                query, songs, artist=artist, match_title_or_artist=match_title_or_artist
+            )
             if require_match and best_song is None:
                 continue
             result.player = player
