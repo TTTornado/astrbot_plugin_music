@@ -443,13 +443,14 @@ class MusicSender:
         self, event: AstrMessageEvent, chain: MessageChain
     ) -> str | int | None:
         """Send a portable button chain and return the message ID it produces."""
-        platform = getattr(event.bot, "platform", None)
-        if isinstance(event, QQOfficialMessageEvent) and platform is not None:
-            # QQ 官方适配器只在该接口里记录消息 ID，撤回候选菜单需要它。
-            await platform.send_by_session(event.session, chain)
-            return getattr(platform, "_session_last_message_id", {}).get(
-                event.session_id
-            )
+        if isinstance(event, QQOfficialMessageEvent):
+            platform = getattr(event.bot, "platform", None)
+            if platform is not None:
+                # The QQ adapter records the message ID here for menu recall.
+                await platform.send_by_session(event.session, chain)
+                return getattr(platform, "_session_last_message_id", {}).get(
+                    event.session_id
+                )
         await event.send(chain)
         return self._sent_message_id(event.get_extra("qq_send_result"))
 
