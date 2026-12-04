@@ -56,7 +56,7 @@
             },
             "timeout": {
                 "description": "选歌等待超时时长（秒）",
-                "hint": "用户收到文本或图片候选列表后，等待其回复序号的最长时间；按钮选择不受此项影响。",
+                "hint": "用户收到文本或图片候选列表后，等待其回复序号的最长时间；按钮候选的回调有效期也取此值。",
                 "type": "int",
                 "slider": {
                     "min": 30,
@@ -122,17 +122,39 @@
                 "secret": true,
                 "default": ""
             },
+            "button_platforms": {
+                "description": "支持框架按钮的消息平台",
+                "type": "list",
+                "invisible": true,
+                "default": [
+                    "telegram",
+                    "discord",
+                    "lark",
+                    "kook",
+                    "slack",
+                    "line",
+                    "dingtalk",
+                    "mattermost",
+                    "misskey",
+                    "satori",
+                    "webchat",
+                    "wecom",
+                    "wecom_ai_bot",
+                    "qq_official",
+                    "qq_official_v2"
+                ]
+            },
             "record_unsupported": {
                 "description": "不支持发语音的平台",
-                "hint": "填写 AstrBot 消息平台名称（如 aiocqhttp），这些平台将跳过语音链接和本地语音方式。留空表示不额外跳过平台。",
                 "type": "list",
-                "default": []
+                "invisible": true,
+                "default": ["misskey"]
             },
             "file_unsupported": {
                 "description": "不支持发文件的平台",
-                "hint": "填写 AstrBot 消息平台名称（如 aiocqhttp），这些平台将跳过文件链接和本地文件方式。留空表示不额外跳过平台。",
                 "type": "list",
-                "default": []
+                "invisible": true,
+                "default": ["weixin_official_account"]
             },
             "enable_comments": {
                 "description": "发送热评",

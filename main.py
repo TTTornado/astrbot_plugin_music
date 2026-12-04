@@ -1,5 +1,4 @@
 import shlex
-import traceback
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -9,11 +8,13 @@ from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.utils.session_waiter import (
     SessionController,
+    SessionFilter,
     session_waiter,
 )
 
 from .core.config import PluginConfig
 from .core.lyrics_renderer import LyricsRenderer
+from .core.model import Song
 from .core.music_service import MusicService
 from .core.platform import BaseMusicPlayer
 from .core.public_api import MusicApi
@@ -21,6 +22,14 @@ from .core.sender import MusicSender
 from .core.song_renderer import CardRenderer
 from .core.utils import parse_user_input
 from .core.web_controller import WebController
+
+
+class MusicSelectionFilter(SessionFilter):
+    def __init__(self, selection_id: str):
+        self.selection_id = selection_id
+
+    def filter(self, event: AstrMessageEvent) -> str:
+        return f"music-selection:{self.selection_id}:{MusicSender.selection_key(event)}"
 
 
 class MusicPlugin(Star):
@@ -34,7 +43,6 @@ class MusicPlugin(Star):
         self.web_controller = WebController(context, self.cfg, self.music_service)
         self.sender = MusicSender(
             self.cfg,
-            self.context,
             self.lyrics_renderer,
             self.song_renderer,
             self.music_service,
@@ -67,11 +75,6 @@ class MusicPlugin(Star):
         except BaseException:
             await self.terminate()
             raise
-
-    @filter.on_platform_loaded()
-    async def _on_platform_loaded(self) -> None:
-        """Register QQ interaction handling before the platform starts."""
-        self.sender.set_interaction_create()
 
     async def terminate(self) -> None:
         """Release message and music resources owned by the plugin."""
@@ -127,107 +130,140 @@ class MusicPlugin(Star):
         # 此函数仅用于注册显示命令
         pass
 
+    def _parse_song_request(
+        self, event: AstrMessageEvent
+    ) -> tuple[str, str, int] | None:
+        if not event.is_at_or_wake_command or not self.music_service.players:
+            return None
+        cmd, _, arg = event.message_str.partition(" ")
+        cmd = cmd.lower()
+        arg = arg.strip()
+        if not arg or (cmd != "点歌" and cmd not in self.trigger_routes):
+            return None
+        parts = arg.rsplit(maxsplit=1)
+        if parts[-1].isdecimal():
+            return cmd, parts[0] if len(parts) == 2 else "", int(parts[-1])
+        return cmd, arg, 0
+
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_search_song(self, event: AstrMessageEvent):
-        """根据音源触发词路由歌曲搜索。"""
-        if not event.is_at_or_wake_command:
+        request = self._parse_song_request(event)
+        if request is None:
             return
-        cmd, _, arg = event.message_str.partition(" ")
-        if not arg:
+        if not request[1]:
+            await event.send(event.plain_result("未指定歌名"))
             return
-        cmd = cmd.lower()
-        if cmd != "点歌" and cmd not in self.trigger_routes:
-            return
-        is_generic_search = cmd == "点歌"
-        route = None if is_generic_search else self.trigger_routes.get(cmd)
-        player = route[0] if route else None
-        source = route[1] if route else None
-        if not self.music_service.players or (not is_generic_search and player is None):
-            return
-        args = arg.split()
-        index: int = int(args[-1]) if args[-1].isdigit() else 0
-        song_name = arg.removesuffix(str(index))
-        if not song_name:
-            yield event.plain_result("未指定歌名")
-            return
-        result = await self.music_service.search_songs(
-            song_name,
-            platform=player.platform.name if player else "",
-            sub_source=source,
-            limit=self.cfg.real_song_limit,
-            fallback=is_generic_search,
-            require_match=is_generic_search,
-        )
-        songs = result.songs
-        player = result.player
-        if not songs or player is None:
-            attempted = "、".join(result.attempted_sources) or "无可用音源"
-            yield event.plain_result(
-                f"未找到可靠匹配歌曲：{song_name}\n已尝试音源：{attempted}"
-            )
-            return
-        selected_player = player
+        selection_id = self.sender.begin_selection(event)
+        while self.sender.is_current_selection(event, selection_id):
+            cmd, song_name, index = request
+            player, source = self.trigger_routes.get(cmd, (None, None))
+            button_menu = False
+            try:
+                result = await self.music_service.search_songs(
+                    song_name,
+                    platform=player.platform.name if player else "",
+                    sub_source=source,
+                    limit=self.cfg.real_song_limit,
+                    fallback=cmd == "点歌",
+                    require_match=cmd == "点歌",
+                )
+                if not self.sender.is_current_selection(event, selection_id):
+                    return
+                songs, player = result.songs, result.player
+                if not songs or player is None:
+                    attempted = "、".join(result.attempted_sources) or "无可用音源"
+                    await event.send(
+                        event.plain_result(
+                            f"未找到可靠匹配歌曲：{song_name}\n已尝试音源：{attempted}"
+                        )
+                    )
+                    return
+                if len(songs) == 1:
+                    index = 1
+                if 1 <= index <= len(songs):
+                    await self.sender.send_song(
+                        event, player, songs[index - 1], selection_id=selection_id
+                    )
+                    return
 
-        # 单曲模式
-        if len(songs) == 1:
-            index = 1
+                mode = await self.sender.send_song_selection(
+                    event, songs, player, selection_id
+                )
+                button_menu = mode == "button"
+                if mode not in {
+                    "image",
+                    "text",
+                } or not self.sender.is_current_selection(event, selection_id):
+                    return
+                replacement = await self._wait_for_song_choice(
+                    event, selection_id, songs, player
+                )
+                if replacement is None:
+                    return
+            finally:
+                event.stop_event()
+                if not button_menu:
+                    self.sender.cancel_pending_selection(event, selection_id)
 
-        # 输入了序号，直接发送歌曲
-        if index and 0 <= index <= len(songs):
-            selected_song = songs[int(index) - 1]
-            await self.sender.send_song(event, selected_player, selected_song)
-            event.stop_event()
-            return
+            event, request, selection_id = replacement
 
-        # 未提输入序号，等待用户选择歌曲
-        selection_mode = await self.sender.send_song_selection(
-            event=event, songs=songs, player=selected_player
-        )
+    async def _wait_for_song_choice(
+        self,
+        event: AstrMessageEvent,
+        selection_id: str,
+        songs: list[Song],
+        player: BaseMusicPlayer,
+    ) -> tuple[AstrMessageEvent, tuple[str, str, int], str] | None:
+        """Wait for a numbered reply or hand off a new command after waiter cleanup.
 
-        if selection_mode == "button":
-            event.stop_event()
-            return
-        if selection_mode not in {"image", "text"}:
-            self.sender.clear_selection_context(event)
-            event.stop_event()
-            return
+        Args:
+            event: The event that requested the candidate list.
+            selection_id: The ID of the candidate list.
+            songs: The displayed candidates.
+            player: The source of the candidates.
+
+        Returns:
+            The follow-up event, parsed request, and reserved ID, if replaced.
+        """
+        replacement = None
 
         @session_waiter(timeout=self.cfg.search_config.timeout)
-        async def empty_mention_waiter(
-            controller: SessionController, event: AstrMessageEvent
+        async def wait_for_reply(
+            controller: SessionController, reply: AstrMessageEvent
         ):
-            arg = event.message_str.strip()
-            arg_lower = arg.lower()
-            waiter_command = arg_lower.partition(" ")[0]
-            if waiter_command == "点歌" or waiter_command in self.trigger_routes:
+            nonlocal replacement
+            request = self._parse_song_request(reply)
+            if request is not None and request[1]:
+                replacement = (reply, request, self.sender.begin_selection(reply))
                 controller.stop()
                 return
-            # 解析输入格式
-            index, modes, error = parse_user_input(arg)
+            if not self.sender.is_current_selection(event, selection_id):
+                controller.stop()
+                return
+            index, modes, error = parse_user_input(reply.message_str.strip())
             if error:
-                await event.send(event.plain_result(error))
+                await reply.send(reply.plain_result(error))
                 return
             if index == 0:
                 return
-            if index < 1 or index > len(songs):
-                controller.stop()
-                return
-            selected_song = songs[index - 1]
             controller.stop()
-            await self.sender.send_song(
-                event, selected_player, selected_song, modes=modes
-            )
+            if 1 <= index <= len(songs):
+                await self.sender.finish_selection(
+                    reply, player, songs[index - 1], selection_id, modes
+                )
 
         try:
-            await empty_mention_waiter(event)
-        except TimeoutError as _:
-            self.sender.clear_selection_context(event)
-            yield event.plain_result("点歌超时！")
-        except Exception as e:
-            logger.error(traceback.format_exc())
-            logger.error("点歌发生错误" + str(e))
+            await wait_for_reply(event, MusicSelectionFilter(selection_id))
+        except TimeoutError:
+            if self.sender.is_current_selection(event, selection_id):
+                await event.send(event.plain_result("点歌超时！"))
+        except Exception:
+            logger.exception("Failed while waiting for a song choice")
+        return replacement
 
-        event.stop_event()
+    @filter.button_action()
+    async def on_selection_button(self, event: AstrMessageEvent):
+        await self.sender.handle_selection_button(event)
 
     @filter.command("查歌词", alias={"查看歌词"})
     async def query_lyrics(self, event: AstrMessageEvent, song_name: str):
