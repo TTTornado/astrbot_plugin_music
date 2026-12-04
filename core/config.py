@@ -188,6 +188,7 @@ class SendConfig(ConfigNode):
     send_modes: list[str]
     onebot_direct_audio: bool
     ark_key: str
+    button_platforms: list[str]
     record_unsupported: list[str]
     file_unsupported: list[str]
     enable_comments: bool

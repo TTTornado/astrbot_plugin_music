@@ -11,31 +11,18 @@ from typing import Any
 
 import botpy.message
 from botpy.http import Route
-from botpy.interaction import Interaction
-from botpy.types.inline import (
-    Action,
-    Button,
-    Keyboard,
-    KeyboardRow,
-    Permission,
-    RenderData,
-)
-from botpy.types.message import KeyboardPayload, MarkdownPayload
 from PIL import Image as PILImage
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
-from astrbot.core.message.components import File, Image, Plain, Record
-
-try:
-    from astrbot.api.event import filter as event_filter
-    from astrbot.core.message.components import ActionRow, Button as PortableButton
-
-    # 框架按钮需要按钮组件出站渲染，也需要回调装饰器接收点击。
-    FRAMEWORK_BUTTONS = getattr(event_filter, "button_action", None) is not None
-except ImportError:
-    # 旧版宿主没有框架按钮组件，按钮模式回落到 botpy 自建键盘。
-    FRAMEWORK_BUTTONS = False
+from astrbot.core.message.components import (
+    ActionRow,
+    Button,
+    File,
+    Image,
+    Plain,
+    Record,
+)
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
@@ -43,10 +30,6 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
 from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
     QQOfficialMessageEvent,
 )
-from astrbot.core.platform.sources.qqofficial.qqofficial_platform_adapter import (
-    QQOfficialPlatformAdapter,
-)
-from astrbot.core.star.context import Context
 
 from .ark_card import ArkCard
 from .config import PluginConfig
@@ -60,26 +43,8 @@ UNICODE_ESCAPE_PATTERN = re.compile(r"\\u([0-9a-fA-F]{4})")
 COMMENT_NOISE_PATTERN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ue000-\uf8ff]")
 COMMENT_EMOJI_PATTERN = re.compile(r"\[[a-zA-Z]+\]e\d+\[/[a-zA-Z]+\]|(?:e\d{6})+")
 
-# 框架选歌按钮上限：QQ 行内键盘最多 5 行 × 5 个，留一个位置给取消按钮。
-SELECT_BUTTON_LIMIT = 24
-# 支持框架按钮的平台（出站渲染 + 点击回环）；aiocqhttp 与 QQ 官方 webhook 适配器不渲染按钮，不在其列。
-BUTTON_PLATFORMS = (
-    "telegram",
-    "discord",
-    "lark",
-    "kook",
-    "slack",
-    "line",
-    "dingtalk",
-    "mattermost",
-    "misskey",
-    "satori",
-    "webchat",
-    "wecom",
-    "wecom_ai_bot",
-    "qq_official",
-    "qq_official_v2",
-)
+SELECT_BUTTON_LIMIT = 25
+
 
 def clean_comment_text(content: str) -> str:
     """还原转义序列并清理评论里的控制符与私用区字符。"""
@@ -95,7 +60,6 @@ class MusicSender:
     def __init__(
         self,
         config: PluginConfig,
-        context: Context,
         lyrics_renderer: LyricsRenderer,
         song_renderer: CardRenderer,
         music_service: MusicService,
@@ -104,13 +68,11 @@ class MusicSender:
 
         Args:
             config: Plugin configuration.
-            context: AstrBot context used for platform interactions.
             lyrics_renderer: Renderer for lyric images.
             song_renderer: Renderer for candidate menus.
             music_service: Service owned and managed by the plugin lifecycle.
         """
         self.cfg = config
-        self.context = context
         self.lyrics_renderer = lyrics_renderer
         self.song_renderer = song_renderer
         self.music_service = music_service
@@ -120,7 +82,6 @@ class MusicSender:
         self._selection_active: dict[str, str] = {}
         self._selection_locks: dict[str, asyncio.Lock] = {}
         self._selection_timers: dict[str, asyncio.Task[None]] = {}
-        self._interaction_clients: set[int] = set()
 
     async def close(self) -> None:
         """Release resources owned by the sender."""
@@ -133,37 +94,6 @@ class MusicSender:
         self._selection_contexts.clear()
         self._selection_active.clear()
         await self.ark_card.close()
-    def set_interaction_create(self):
-        """Register interaction intents and handlers for current QQ clients."""
-        for platform in self.context.platform_manager.get_insts():
-            if not isinstance(platform, QQOfficialPlatformAdapter):
-                continue
-            client = platform.get_client()
-            client_id = id(client)
-            if client_id in self._interaction_clients:
-                continue
-            intents = getattr(client, "intents", None)
-            if isinstance(intents, int):
-                client.intents = intents | (1 << 25) | (1 << 26)
-            elif intents is not None:
-                intents.interaction = True
-            platform_intents = getattr(platform, "intents", None)
-            if platform_intents is not None:
-                platform_intents.interaction = True
-
-            previous_handler = getattr(client, "on_interaction_create", None)
-
-            async def on_interaction_create(
-                interaction: Interaction,
-                previous_handler=previous_handler,
-            ):
-                if await self.handle_interaction(interaction):
-                    return
-                if previous_handler is not None:
-                    await previous_handler(interaction)
-
-            setattr(client, "on_interaction_create", on_interaction_create)
-            self._interaction_clients.add(client_id)
 
     @staticmethod
     def _format_time(duration_ms):
@@ -212,7 +142,7 @@ class MusicSender:
             )
 
     @staticmethod
-    def _make_selection_key(event: AstrMessageEvent) -> str:
+    def selection_key(event: AstrMessageEvent) -> str:
         return f"{event.unified_msg_origin}:{event.get_sender_id()}"
 
     def _get_selection_lock(self, key: str) -> asyncio.Lock:
@@ -223,90 +153,92 @@ class MusicSender:
             self._selection_locks[key] = lock
         return lock
 
-    def _cancel_selection_timer(self, selection_id: str) -> None:
-        timer = self._selection_timers.pop(selection_id, None)
-        if timer is not None:
-            timer.cancel()
-
-    def _drop_selection(self, selection_id: str) -> None:
-        """Drop one selection and its timer without touching a newer selection."""
-        self._cancel_selection_timer(selection_id)
-        context = self._selection_contexts.pop(selection_id, None)
-        if context is None:
-            return
-        key = context["key"]
-        if self._selection_active.get(key) == selection_id:
-            self._selection_active.pop(key, None)
-
-    async def _expire_selection(self, selection_id: str) -> None:
+    async def _expire_selection(
+        self, event: AstrMessageEvent, selection_id: str
+    ) -> None:
         """Drop a selection when its click window ends, unless it is being handled."""
         await asyncio.sleep(self.cfg.search_config.timeout)
         self._selection_timers.pop(selection_id, None)
         context = self._selection_contexts.get(selection_id)
-        if context is None or context.get("handled"):
-            return
-        self._drop_selection(selection_id)
+        if context is not None and not context["handled"]:
+            self._clear_selection(event, selection_id)
+
+    def begin_selection(self, event: AstrMessageEvent) -> str:
+        """Reserve the current selection ID as soon as a valid request arrives.
+
+        Args:
+            event: The new song request.
+
+        Returns:
+            The ID used to track the search and any resulting menu.
+        """
+        self.cancel_pending_selection(event)
+        selection_id = uuid.uuid4().hex
+        self._selection_active[self.selection_key(event)] = selection_id
+        return selection_id
+
+    def is_current_selection(self, event: AstrMessageEvent, selection_id: str) -> bool:
+        return self._selection_active.get(self.selection_key(event)) == selection_id
+
+    def cancel_pending_selection(
+        self, event: AstrMessageEvent, selection_id: str | None = None
+    ) -> None:
+        """Release a request that is searching or waiting for a choice.
+
+        Args:
+            event: The request's conversation and sender.
+            selection_id: The specific request to release, or the current request.
+        """
+        if selection_id is None:
+            selection_id = self._selection_active.get(self.selection_key(event))
+        if selection_id is not None and not self._selection_contexts.get(
+            selection_id, {}
+        ).get("handled"):
+            self._clear_selection(event, selection_id)
 
     def _register_selection(
         self,
         event: AstrMessageEvent,
         songs: list[Song],
         player: BaseMusicPlayer,
-    ) -> str:
-        """Track a new selection, replacing the sender's previous menu."""
-        key = self._make_selection_key(event)
-        previous_id = self._selection_active.get(key)
-        if previous_id is not None:
-            previous = self._selection_contexts.get(previous_id)
-            if previous is not None and previous.get("handled"):
-                # 点击后的发歌可能还在进行，旧菜单留给它按 selection_id 回收。
-                self._selection_active.pop(key, None)
-            else:
-                self._drop_selection(previous_id)
-        selection_id = uuid.uuid4().hex
+        selection_id: str,
+    ) -> None:
+        """Store the candidates for the current request.
+
+        Args:
+            event: The event that requested the menu.
+            songs: Candidate songs in display order.
+            player: The music player that found the songs.
+            selection_id: The reserved ID for this request.
+        """
         self._selection_contexts[selection_id] = {
             "event": event,
             "songs": songs,
             "player": player,
             "handled": False,
-            "owner_id": event.get_sender_id(),
-            "key": key,
-            "expires_at": time.monotonic() + self.cfg.search_config.timeout,
+            "expires_at": None,
             "message_id": None,
         }
-        self._selection_active[key] = selection_id
-        self._selection_timers[selection_id] = asyncio.create_task(
-            self._expire_selection(selection_id)
-        )
-        return selection_id
 
     def _get_selection(self, selection_id: str) -> dict[str, Any] | None:
         """Return a selection context that has not expired."""
         context = self._selection_contexts.get(selection_id)
         if context is None:
             return None
-        if context["expires_at"] > time.monotonic():
+        if context["expires_at"] is None or context["expires_at"] > time.monotonic():
             return context
-        if not context.get("handled"):
-            # 定时器可能还没执行，这里按 ID 清掉同一份过期选择。
-            self._drop_selection(selection_id)
+        if not context["handled"]:
+            self._clear_selection(context["event"], selection_id)
         return None
 
-    def clear_selection_context(
-        self, event: AstrMessageEvent, selection_id: str | None = None
-    ) -> None:
-        """Remove the active selection context for an event.
-
-        Args:
-            event: The event whose song selection has finished.
-            selection_id: Clear only this selection; a newer one stays active.
-        """
-        if selection_id is not None:
-            self._drop_selection(selection_id)
-            return
-        active_id = self._selection_active.get(self._make_selection_key(event))
-        if active_id is not None:
-            self._drop_selection(active_id)
+    def _clear_selection(self, event: AstrMessageEvent, selection_id: str) -> None:
+        key = self.selection_key(event)
+        if self._selection_active.get(key) == selection_id:
+            self._selection_active.pop(key)
+        self._selection_contexts.pop(selection_id, None)
+        timer = self._selection_timers.pop(selection_id, None)
+        if timer is not None:
+            timer.cancel()
 
     async def _recall_selection_message(
         self, event: AstrMessageEvent, message_id: str | int | None
@@ -322,100 +254,66 @@ class MusicSender:
         except Exception as e:
             logger.warning(f"Failed to recall song selection message: {e}")
 
-    async def handle_interaction(self, interaction: Any) -> bool:
-        resolved = getattr(getattr(interaction, "data", None), "resolved", None)
-        if not getattr(resolved, "button_id", "").startswith("music_song_selection_"):
-            return False
-
-        button_data = getattr(resolved, "button_data", "") or ""
-        try:
-            payload = json.loads(button_data)
-        except (json.JSONDecodeError, TypeError):
-            return True
-        if not isinstance(payload, dict):
-            return True
-
-        selection_id = str(payload.get("selection_id") or "")
-        try:
-            index = int(payload.get("index"))  # type: ignore
-        except (TypeError, ValueError):
-            return True
-        context = self._get_selection(selection_id)
-        # 3 = 重复操作：选歌已处理或已过期
-        if context is None or context.get("handled"):
-            await interaction._api.on_interaction_result(interaction.id, 3)
-            return True
-
-        event = context["event"]
-        if self._selection_active.get(context["key"]) != selection_id:
-            await interaction._api.on_interaction_result(interaction.id, 3)
-            return True
-
-        context["handled"] = True
-        songs = context["songs"]
-        if index < 1 or index > len(songs):
-            self.clear_selection_context(event, selection_id)
-            return True
-        await interaction._api.on_interaction_result(interaction.id, 0)
-        asyncio.create_task(
-            self._finish_selection(
-                event,
-                context["player"],
-                songs[index - 1],
-                selection_id,
-            )
-        )
-        return True
-
     async def handle_selection_button(self, event: AstrMessageEvent) -> None:
         """Handle a framework button click on a portable song selection."""
         interaction = event.get_button_interaction()
         if interaction is None:
             return
         action_id = str(interaction.action_id or "")
-        if action_id != "music_cancel" and not action_id.startswith("music_select_"):
+        if not action_id.startswith("music_select_"):
             return
         data = interaction.data if isinstance(interaction.data, dict) else {}
         selection_id = str(data.get("selection_id") or "")
         context = self._get_selection(selection_id)
-        if context and context.get("owner_id") != event.get_sender_id():
+        if context and context["event"].get_sender_id() != event.get_sender_id():
             return
         if (
             not context
             or context.get("handled")
-            or self._selection_active.get(context["key"]) != selection_id
+            or not self.is_current_selection(context["event"], selection_id)
         ):
             await event.send(event.plain_result("选歌已过期，请重新点歌"))
             event.stop_event()
             return
         index = data.get("index")
-        context["handled"] = True
-        if index == 0:
-            self.clear_selection_context(context["event"], selection_id)
-            await event.send(event.plain_result("已取消点歌"))
-        elif isinstance(index, int) and 1 <= index <= len(context["songs"]):
-            await self._finish_selection(
+        if isinstance(index, int) and 1 <= index <= len(context["songs"]):
+            await self.finish_selection(
                 event,
                 context["player"],
                 context["songs"][index - 1],
                 selection_id,
             )
-        else:
-            self.clear_selection_context(context["event"], selection_id)
         event.stop_event()
 
-    async def _finish_selection(
+    async def finish_selection(
         self,
         event: AstrMessageEvent,
         player: BaseMusicPlayer,
         song: Song,
         selection_id: str,
+        modes: list[str] | None = None,
     ) -> None:
-        """Play the chosen song and clear its selection even when sending fails."""
+        """Claim the selection and release it after sending the chosen song.
+
+        Args:
+            event: The event that chose the song.
+            player: The source of the chosen song.
+            song: The selected candidate.
+            selection_id: The ID of the menu being handled.
+            modes: An optional override for the default send modes.
+        """
+        context = self._selection_contexts.get(selection_id)
+        if (
+            context is None
+            or context["handled"]
+            or not self.is_current_selection(context["event"], selection_id)
+        ):
+            return
+        context["handled"] = True
         try:
-            await self.send_song(event, player, song, selection_id=selection_id)
+            await self.send_song(event, player, song, modes, selection_id)
         finally:
-            self.clear_selection_context(event, selection_id)
+            self._clear_selection(context["event"], selection_id)
 
     async def _build_cover_map(
         self, player: BaseMusicPlayer, cover_urls: list[str]
@@ -451,12 +349,18 @@ class MusicSender:
             result = await event.bot.api.call_action("send_group_msg", **payloads)
         return result.get("message_id")
 
-    async def send_selection(self, event: AstrMessageEvent, text: str) -> None:
+    async def send_selection(
+        self, event: AstrMessageEvent, text: str, *, track: bool = True
+    ) -> str | int | None:
         """Send and track a text selection message for later recall.
 
         Args:
             event: Message event receiving the selection.
             text: Complete selection prompt and candidate list.
+            track: Store the ID for callers that manage their own selection.
+
+        Returns:
+            The message ID when the platform provides it.
         """
         message_id: str | int | None = None
         if isinstance(event, AiocqhttpMessageEvent):
@@ -477,182 +381,63 @@ class MusicSender:
         else:
             await event.send(event.plain_result(text))
 
-        if message_id is not None:
-            self._selection_message_ids[self._make_selection_key(event)] = message_id
+        if track and message_id is not None:
+            self._selection_message_ids[self.selection_key(event)] = message_id
+        return message_id
 
     async def _send_song_selection_text(
         self,
         event: AstrMessageEvent,
         songs: list[Song],
         player: BaseMusicPlayer,
-    ) -> None:
+    ) -> str | int | None:
         lins = [f"【{player.platform.display_name}】"]
         for index, song in enumerate(songs):
             lins.append(f"{index + 1}. {song.name} - {song.artists or ''}")
         msg = "\n".join(lins)
-        await self.send_selection(event, msg)
-
-    async def _post_qqofficial_selection(
-        self,
-        event: QQOfficialMessageEvent,
-        markdown: MarkdownPayload,
-        keyboard: KeyboardPayload,
-    ) -> str:
-        """Post the botpy keyboard menu and return its message ID."""
-        source = event.message_obj.raw_message
-        result = None
-
-        if isinstance(source, botpy.message.GroupMessage):
-            result = await event.bot.api.post_group_message(
-                group_openid=source.group_openid,  # type: ignore
-                msg_type=2,
-                markdown=markdown,
-                keyboard=keyboard,  # type: ignore[arg-type]
-                msg_id=source.id,
-            )
-        elif isinstance(source, botpy.message.C2CMessage):
-            result = await event.post_c2c_message(
-                openid=source.author.user_openid,
-                msg_type=2,
-                markdown=markdown,
-                keyboard=keyboard,  # type: ignore[arg-type]
-                msg_id=source.id,
-            )
-        elif isinstance(source, botpy.message.DirectMessage):
-            result = await event.bot.api.post_dms(
-                guild_id=source.guild_id,
-                markdown=markdown,
-                keyboard=keyboard,  # type: ignore[arg-type]
-                msg_id=source.id,
-            )
-        elif isinstance(source, botpy.message.Message):
-            result = await event.bot.api.post_message(
-                channel_id=source.channel_id,
-                markdown=markdown,
-                keyboard=keyboard,  # type: ignore[arg-type]
-                msg_id=source.id,
-            )
-        else:
-            raise ValueError(f"Unsupported QQ message type: {type(source).__name__}")
-
-        if result is None:
-            raise RuntimeError("QQ API returned no message for song selection")
-        message_id = (
-            result.get("id")
-            if isinstance(result, dict)
-            else getattr(result, "id", None)
-        )
-        if message_id is None:
-            raise RuntimeError("QQ API response has no message ID")
-        return str(message_id)
-
-    async def _send_song_selection_button(
-        self,
-        event: QQOfficialMessageEvent,
-        songs: list[Song],
-        player: BaseMusicPlayer,
-    ) -> str | None:
-        self.set_interaction_create()
-        key = self._make_selection_key(event)
-        async with self._get_selection_lock(key):
-            selection_id = self._register_selection(event, songs, player)
-            try:
-                buttons = []
-                for index, song in enumerate(songs, 1):
-                    song_info = f"{song.name} - {song.artists}"
-                    button_data = json.dumps(
-                        {"selection_id": selection_id, "index": index},
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    )
-                    buttons.append(
-                        Button(
-                            id=f"music_song_selection_{index}",
-                            render_data=RenderData(
-                                label=f"{index}. {song_info}",
-                                visited_label=f"正在发送“{song_info}”...",
-                                style=1,
-                            ),
-                            action=Action(
-                                type=1,
-                                permission=Permission(
-                                    type=0,
-                                    specify_role_ids=[],
-                                    specify_user_ids=[event.get_sender_id()],
-                                ),
-                                click_limit=1,
-                                data=button_data,
-                                at_bot_show_channel_list=False,
-                            ),
-                        )
-                    )
-
-                keyboard = Keyboard(
-                    rows=[KeyboardRow(buttons=[button]) for button in buttons]
-                )
-                title = f"【{player.platform.display_name}】"
-                markdown = MarkdownPayload(content=f"### {title}请选歌：")
-                message_id = await self._post_qqofficial_selection(
-                    event, markdown, KeyboardPayload(content=keyboard)
-                )
-            except BaseException:
-                # 菜单没发出去就撤掉这次选择，让调用方按配置继续下一种模式。
-                self.clear_selection_context(event, selection_id)
-                raise
-            selection = self._selection_contexts.get(selection_id)
-            if selection is not None:
-                selection["message_id"] = message_id
-        return message_id
+        return await self.send_selection(event, msg, track=False)
 
     async def _send_selection_button_row(
-        self, event: AstrMessageEvent, songs: list[Song], player: BaseMusicPlayer
-    ) -> None:
-        """Send the candidate list with framework buttons for portable selection."""
-        key = self._make_selection_key(event)
-        async with self._get_selection_lock(key):
-            selection_id = self._register_selection(event, songs, player)
-            try:
-                lines = [f"【{player.platform.display_name}】"]
-                buttons = []
-                for index, song in enumerate(songs[:SELECT_BUTTON_LIMIT], 1):
-                    lines.append(f"{index}. {song.name} - {song.artists or ''}")
-                    buttons.append(
-                        PortableButton(
-                            id=f"music_select_{index}",
-                            label=str(index),
-                            action=PortableButton.CallbackAction(
-                                data={"selection_id": selection_id, "index": index}
-                            ),
-                        )
-                    )
-                buttons.append(
-                    PortableButton(
-                        id="music_cancel",
-                        label="取消",
-                        style=PortableButton.Style.DANGER,
-                        action=PortableButton.CallbackAction(
-                            data={"selection_id": selection_id, "index": 0}
-                        ),
-                    )
+        self,
+        event: AstrMessageEvent,
+        songs: list[Song],
+        player: BaseMusicPlayer,
+        selection_id: str,
+    ) -> str | int | None:
+        """Send the numbered song menu through the framework button API.
+
+        Args:
+            event: The event requesting the menu.
+            songs: Candidate songs in display order.
+            player: The source of the candidates.
+            selection_id: The callback ID shared by the menu buttons.
+
+        Returns:
+            The sent message ID, when available.
+        """
+        lines = [f"【{player.platform.display_name}】"]
+        buttons = []
+        for index, song in enumerate(songs[:SELECT_BUTTON_LIMIT], 1):
+            lines.append(f"{index}. {song.name} - {song.artists or ''}")
+            buttons.append(
+                Button(
+                    id=f"music_select_{index}",
+                    label=str(index),
+                    action=Button.CallbackAction(
+                        data={"selection_id": selection_id, "index": index}
+                    ),
                 )
-                rows = [
-                    ActionRow(
-                        buttons=buttons[start : start + 5],
-                        action_timeout=self.cfg.search_config.timeout,
-                    )
-                    for start in range(0, len(buttons), 5)
-                ]
-                message_id = await self._send_portable_selection(
-                    event,
-                    MessageChain(chain=[Plain(text="\n".join(lines)), *rows]),
-                )
-            except BaseException:
-                # 菜单没发出去就撤掉这次选择，让调用方按配置继续下一种模式。
-                self.clear_selection_context(event, selection_id)
-                raise
-            selection = self._selection_contexts.get(selection_id)
-            if selection is not None:
-                selection["message_id"] = message_id
+            )
+        rows = [
+            ActionRow(
+                buttons=buttons[start : start + 5],
+                action_timeout=self.cfg.search_config.timeout,
+            )
+            for start in range(0, len(buttons), 5)
+        ]
+        return await self._send_portable_selection(
+            event, MessageChain(chain=[Plain(text="\n".join(lines)), *rows])
+        )
 
     async def _send_portable_selection(
         self, event: AstrMessageEvent, chain: MessageChain
@@ -728,9 +513,6 @@ class MusicSender:
             await event.send(MessageChain(chain=[Image.fromBytes(image_bytes)]))
             message_id = None
 
-        if message_id is not None:
-            key = self._make_selection_key(event)
-            self._selection_message_ids[key] = message_id
         return message_id
 
     async def send_song_selection(
@@ -738,29 +520,62 @@ class MusicSender:
         event: AstrMessageEvent,
         songs: list[Song],
         player: BaseMusicPlayer,
+        selection_id: str,
     ) -> str | None:
-        for mode in self.cfg.real_select_modes:
-            try:
-                if mode == "button":
-                    if FRAMEWORK_BUTTONS and event.get_platform_name() in BUTTON_PLATFORMS:
-                        await self._send_selection_button_row(event, songs, player)
-                    elif not FRAMEWORK_BUTTONS and isinstance(event, QQOfficialMessageEvent):
-                        await self._send_song_selection_button(event, songs, player)
+        """Send the next supported menu while the song request is current.
+
+        Args:
+            event: The event requesting the menu.
+            songs: The candidate songs.
+            player: The source of the candidates.
+            selection_id: The ID reserved when the command arrived.
+
+        Returns:
+            The selected mode, if a current menu is available.
+        """
+        async with self._get_selection_lock(self.selection_key(event)):
+            if not self.is_current_selection(event, selection_id):
+                return None
+            self._register_selection(event, songs, player, selection_id)
+            for mode in self.cfg.real_select_modes:
+                if not self.is_current_selection(event, selection_id):
+                    return None
+                try:
+                    if mode == "button":
+                        if (
+                            event.get_platform_name()
+                            not in self.cfg.send_config.button_platforms
+                        ):
+                            continue
+                        message_id = await self._send_selection_button_row(
+                            event, songs, player, selection_id
+                        )
+                    elif mode == "image":
+                        message_id = await self._send_song_selection_image(
+                            event, songs, player
+                        )
+                    elif mode == "text":
+                        message_id = await self._send_song_selection_text(
+                            event, songs, player
+                        )
                     else:
+                        if mode != "single":
+                            logger.warning(f"Unknown song selection mode: {mode}")
                         continue
-                    return mode
-                if mode == "image":
-                    await self._send_song_selection_image(
-                        event=event, songs=songs, player=player
-                    )
-                    return mode
-                if mode == "text":
-                    await self._send_song_selection_text(event, songs, player)
-                    return mode
-                if mode != "single":
-                    logger.warning(f"Unknown song selection mode: {mode}")
-            except Exception as e:
-                logger.warning(f"Song selection mode '{mode}' failed: {e}")
+                except Exception as e:
+                    logger.warning(f"Song selection mode '{mode}' failed: {e}")
+                    continue
+                selection = self._selection_contexts.get(selection_id)
+                if selection is not None:
+                    selection["message_id"] = message_id
+                    if mode == "button" and not selection["handled"]:
+                        selection["expires_at"] = (
+                            time.monotonic() + self.cfg.search_config.timeout
+                        )
+                        self._selection_timers[selection_id] = asyncio.create_task(
+                            self._expire_selection(event, selection_id)
+                        )
+                return mode if self.is_current_selection(event, selection_id) else None
 
         logger.error("All configured song selection modes failed")
         return None
@@ -956,6 +771,10 @@ class MusicSender:
         modes: list[str] | None = None,
         selection_id: str | None = None,
     ) -> tuple[bool, bool]:
+        key = self.selection_key(event)
+        tracked_message_id = (
+            self._selection_message_ids.get(key) if selection_id is None else None
+        )
         target_modes = modes or self.cfg.real_send_modes
         needs_audio = any(
             m not in ("native_card", "ark_card", "text") for m in target_modes
@@ -1033,7 +852,7 @@ class MusicSender:
                     sender = self._get_sender(mode)
                     if not sender:
                         continue
-                    ok = await sender(event, player, song) # type: ignore
+                    ok = await sender(event, player, song)  # type: ignore
             except Exception as e:
                 logger.error(f"{mode} 发送异常: {e}")
                 ok = False
@@ -1057,16 +876,14 @@ class MusicSender:
         recall_event = event
         recall_message_id: str | int | None = None
         if selection_id is None:
-            recall_message_id = self._selection_message_ids.pop(
-                self._make_selection_key(event), None
-            )
+            if self._selection_message_ids.get(key) == tracked_message_id:
+                recall_message_id = self._selection_message_ids.pop(key, None)
         else:
             selection = self._selection_contexts.get(selection_id)
             if selection is not None:
-                # 撤回候选菜单要用创建它时的原始事件，按钮点击事件没有这条路由。
                 recall_event = selection["event"]
                 recall_message_id = selection.get("message_id")
-        self.clear_selection_context(event, selection_id)
+            self._clear_selection(recall_event, selection_id)
         if self.cfg.search_config.recall_select:
             await self._recall_selection_message(recall_event, recall_message_id)
 
@@ -1139,7 +956,7 @@ class MusicSender:
             if sent:
                 logger.debug(f"{mode} audio send succeeded")
                 message_id = self._selection_message_ids.pop(
-                    self._make_selection_key(event), None
+                    self.selection_key(event), None
                 )
                 if self.cfg.search_config.recall_select:
                     await self._recall_selection_message(event, message_id)
