@@ -127,6 +127,18 @@ _🎵 高性能多平台点歌插件 🎵_
 - 💡 提出新功能建议
 - 🔧 提交 Pull Request 改进代码
 
+### 音源联网测试
+
+使用已安装 AstrBot、Pytest、pytest-asyncio 和插件依赖（`requirements.txt`）的 Python 环境，从插件仓库根目录运行以下命令。每个音源有独立的 `test_<音源 ID>.py`，检查真实搜索、音频下载和支持的歌词。Apple Music 和汽水音乐可以用试听音频通过下载检查。
+
+```shell
+python -m pytest tests/live --live-sources -v -rs
+```
+
+单独检查一个音源时，将目录参数换成对应文件，例如 `tests/live/test_netease.py`。省略 `--live-sources` 时会跳过联网用例。
+
+设置 `ASTRBOT_ROOT` 为 AstrBot 运行目录，可读取其中的插件配置，覆盖默认代理、登录信息和 API 地址。酷狗音乐未登录时会跳过音频用例，酷狗音乐 API 版缺少服务地址时会跳过。下载的音频会在测试结束后自动清理。
+
 ## 📌 注意事项
 
 - 想第一时间得到反馈的可以来作者的插件反馈群（QQ群）：460973561（不点star不给进）
